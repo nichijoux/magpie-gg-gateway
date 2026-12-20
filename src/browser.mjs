@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
-import { existsSync } from "node:fs"
-import { delimiter, isAbsolute, join } from "node:path"
+import { accessSync, constants, statSync } from "node:fs"
+import { basename, delimiter, isAbsolute, join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
 import { Worker } from "node:worker_threads"
 import { fileURLToPath } from "node:url"
@@ -9,11 +9,24 @@ import { cancelled, StudioError } from "./errors.mjs"
 
 const helper = fileURLToPath(new URL("./browser-pipe.mjs", import.meta.url))
 
-export function browserBinary(configured) {
+export function isShell(path) {
+  return /headless[-_]shell(?:\.exe)?$/i.test(basename(path))
+}
+
+function executable(file) {
+  if (!isAbsolute(file)) return false
+  try {
+    accessSync(file, constants.X_OK)
+    return statSync(file).isFile()
+  } catch { return false }
+}
+
+export function browserBinary(configured = process.env.GGGATEWAY_BROWSER_PATH, { desktop = false } = {}) {
   if (configured !== undefined) {
-    if (typeof configured !== "string" || !isAbsolute(configured) || !existsSync(configured)) {
-      throw new StudioError("browserPath 必须指向本机 Chrome 或 Edge 可执行文件的绝对路径。")
+    if (typeof configured !== "string" || !executable(configured)) {
+      throw new StudioError("browserPath 必须是运行 Magpie 的环境内可执行的 Chromium、Chrome 或 Edge 绝对路径。")
     }
+    if (desktop && isShell(configured)) throw new StudioError("无头版无法打开登录窗口或恢复旧的浏览器资料，请粘贴账号 JSON。", 400)
     return configured
   }
   const env = process.env
@@ -27,10 +40,18 @@ export function browserBinary(configured) {
     paths = ["Google Chrome", "Microsoft Edge", "Chromium"].flatMap(name =>
       ["/Applications", join(env.HOME ?? "", "Applications")].map(dir => join(dir, name + ".app", "Contents/MacOS", name)))
   } else {
-    paths = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"]
-      .flatMap(name => (env.PATH ?? "").split(delimiter).filter(isAbsolute).map(dir => join(dir, name)))
+    const folders = [...new Set([...(env.PATH ?? "").split(delimiter).filter(isAbsolute), "/usr/bin", "/usr/local/bin"])]
+    const names = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"]
+    if (!desktop) names.unshift("chromium-headless-shell", "chrome-headless-shell", "headless_shell")
+    paths = names.flatMap(name => folders.map(dir => join(dir, name)))
+    if (!desktop) paths.push("/usr/lib/chromium/chromium-headless-shell")
   }
-  const path = paths.find(file => isAbsolute(file) && existsSync(file))
+  const path = paths.find(executable)
+  if (!path && process.platform === "linux") {
+    throw new StudioError(desktop
+      ? "未找到完整浏览器。旧账号请在无头版中通过粘贴 JSON 重新添加。"
+      : "未找到浏览器。请在 Magpie 容器内安装 chromium-headless-shell，或指定 GGGATEWAY_BROWSER_PATH。")
+  }
   if (!path) throw new StudioError("未找到 Chrome 或 Edge。请安装浏览器，或在插件选项里指定 browserPath。")
   return path
 }
@@ -65,17 +86,31 @@ function launch(binary, directory, visible, url) {
     "--disable-background-mode", "--disable-sync",
   ]
   if (visible) args.push("--new-window", url)
-  else args.push("--headless=new", "--remote-debugging-pipe", "--window-size=1440,1000", "about:blank")
+  else {
+    if (!isShell(binary)) args.push("--headless=new")
+    args.push("--remote-debugging-pipe", "--window-size=1440,1000", "about:blank")
+  }
   if (!visible && process.platform === "win32" && process.versions.bun) return isolatedPipe(binary, directory, args)
   const child = spawn(binary, args, {
     cwd: directory, windowsHide: !visible, shell: false,
-    stdio: visible ? "ignore" : ["ignore", "ignore", "ignore", "pipe", "pipe"],
+    stdio: visible ? "ignore" : ["ignore", "ignore", "pipe", "pipe", "pipe"],
+  })
+  // Recognise fixed diagnostics only. Browser stderr can contain URLs and
+  // other private data and must never reach Magpie's logs.
+  let failure
+  child.stderr?.on("data", chunk => {
+    const text = chunk.toString()
+    if (/No usable sandbox|Running as root|Failed to move to new namespace|zygote_host_impl_linux|sandbox.*not configured/i.test(text)) {
+      failure = new StudioError("Chromium 沙箱启动失败。请使用非 root 用户，并按插件 Docker 说明检查用户命名空间和 seccomp 设置。", 503)
+    } else if (/error while loading shared libraries/i.test(text)) {
+      failure = new StudioError("无头浏览器缺少共享库，请在容器内使用包管理器安装完整依赖。", 503)
+    }
   })
   const exited = new Promise(resolve => {
     child.once("error", () => resolve(-1))
     child.once("exit", code => resolve(code ?? -1))
   })
-  return { exited, writer: child.stdio[3], reader: child.stdio[4], kill: () => child.kill() }
+  return { exited, writer: child.stdio[3], reader: child.stdio[4], kill: () => child.kill(), failure: () => failure }
 }
 
 // The interactive browser has no DevTools connection. The user signs in on
@@ -106,6 +141,8 @@ class Pipe {
   #writing = Promise.resolve()
   #closed = false
 
+  get closed() { return this.#closed }
+
   constructor({ exited, writer, reader: input }) {
     this.#writer = writer
     this.#reader = input
@@ -128,7 +165,7 @@ class Pipe {
         if (call) {
           this.#pending.delete(message.id)
           clearTimeout(call.timer)
-          if (message.error) call.reject(new StudioError("浏览器操作失败，请更新 Chrome 或 Edge 后重试。"))
+          if (message.error) call.reject(new StudioError("浏览器操作失败，请更新 Chromium、Chrome 或 Edge 后重试。"))
           else call.resolve(message.result)
         } else if (message.method) {
           for (const handle of this.#events) handle(message)
@@ -185,14 +222,16 @@ class Pipe {
   }
 }
 
-export async function openBrowser({ binary, directory, signal }) {
-  cancelled(signal)
+// A process owns the pipe. A tab owns only its CDP session and listeners.
+export async function startBrowser({ binary, directory }) {
+  if (process.platform === "linux" && process.getuid?.() === 0) {
+    throw new StudioError("请以非 root 用户运行 Magpie，官方容器默认用户为 nonroot。", 503)
+  }
   const processHandle = launch(binary, directory, false)
   const { exited, kill } = processHandle
   const pipe = new Pipe(processHandle)
   let closing
   const close = () => closing ??= (async () => {
-    signal.removeEventListener("abort", close)
     await pipe.send("Browser.close", {}, undefined, 1250).catch(() => {})
     const timedOut = await Promise.race([exited.then(() => false), pause(2200, true, { ref: false })])
     pipe.stop()
@@ -201,30 +240,78 @@ export async function openBrowser({ binary, directory, signal }) {
       await Promise.race([exited, pause(1000, undefined, { ref: false })])
     }
   })()
-  signal.addEventListener("abort", close, { once: true })
   try {
-    const { targetId } = await pipe.send("Target.createTarget", { url: "about:blank" })
+    await pipe.send("Browser.getVersion", {}, undefined, 10000)
+  } catch (error) {
+    await close()
+    throw processHandle.failure?.() ?? error
+  }
+  return {
+    close, exited,
+    get closed() { return pipe.closed || !!closing },
+    async context() {
+      const { browserContextId } = await pipe.send("Target.createBrowserContext", { disposeOnDetach: true })
+      if (!browserContextId) throw new StudioError("无法创建隔离的浏览器上下文。", 503)
+      return browserContextId
+    },
+    dispose(browserContextId) {
+      return pipe.send("Target.disposeBrowserContext", { browserContextId }, undefined, 2500)
+    },
+    tab(browserContextId, signal) {
+      return openTab(pipe, browserContextId, signal)
+    },
+  }
+}
+
+async function openTab(pipe, browserContextId, signal) {
+  cancelled(signal)
+  const { targetId } = await pipe.send("Target.createTarget", { url: "about:blank", browserContextId })
+  const listeners = new Set()
+  let detached = false
+  let closing
+  const close = () => closing ??= (async () => {
+    signal.removeEventListener("abort", abort)
+    for (const off of listeners) off()
+    listeners.clear()
+    await pipe.send("Target.closeTarget", { targetId }, undefined, 2500)
+  })()
+  const abort = () => { close().catch(() => {}) }
+  signal.addEventListener("abort", abort, { once: true })
+  try {
+    cancelled(signal)
     const { sessionId } = await pipe.send("Target.attachToTarget", { targetId, flatten: true })
-    const send = (method, params) => pipe.send(method, params, sessionId)
-    // Hold callable references only inside the current page's execution
-    // context. Do not put helper functions or prompts on the page's window.
+    const send = (method, params) => {
+      cancelled(signal)
+      if (closing || detached) throw closedError()
+      return pipe.send(method, params, sessionId)
+    }
+    const listen = fn => {
+      const off = pipe.listen(event => {
+        if (event.sessionId === sessionId) fn(event.method, event.params)
+      })
+      listeners.add(off)
+      return () => { off(); listeners.delete(off) }
+    }
     const functions = new Map()
-    pipe.listen(event => {
-      if (event.sessionId === sessionId && event.method === "Page.frameNavigated" &&
-          !event.params.frame.parentId) functions.clear()
+    listeners.add(pipe.listen(event => {
+      if (event.method === "Target.detachedFromTarget" && event.params.sessionId === sessionId) detached = true
+    }))
+    listen((method, params) => {
+      if (method === "Inspector.detached" || method === "Inspector.targetCrashed") detached = true
+      if (method === "Page.frameNavigated" && !params.frame.parentId) functions.clear()
     })
     await send("Page.enable")
     await send("Network.enable", { maxTotalBufferSize: 48 * 1024 * 1024, maxResourceBufferSize: 32 * 1024 * 1024, maxPostDataSize: 0 })
     return {
-      close, send,
-      listen(fn) {
-        return pipe.listen(evt => {
-          if (evt.sessionId === sessionId) fn(evt.method, evt.params)
-        })
-      },
+      close, send, listen,
+      get closed() { return pipe.closed || !!closing || detached },
       async seed(cookies) {
-        try { await pipe.send("Storage.setCookies", { cookies }) }
+        try { await pipe.send("Storage.setCookies", { cookies, browserContextId }) }
         catch { throw new StudioError("浏览器拒绝了 Cookie，请重新导出有效的 Google 会话 JSON。", 400) }
+      },
+      async cookies() {
+        if (!browserContextId) throw new StudioError("仅支持读取本次导入的独立会话。")
+        return (await pipe.send("Storage.getCookies", { browserContextId })).cookies
       },
       async navigate(url) {
         const result = await send("Page.navigate", { url })
@@ -250,6 +337,26 @@ export async function openBrowser({ binary, directory, signal }) {
         }
       },
     }
+  } catch (error) {
+    await close().catch(() => {})
+    cancelled(signal)
+    throw error
+  }
+}
+
+// Visible login and profiles created before 0.3 retain their own on-disk
+// Chromium profile. They never share the JSON import browser's default jar.
+export async function openBrowser({ binary, directory, signal }) {
+  cancelled(signal)
+  const browser = await startBrowser({ binary, directory })
+  const close = () => {
+    signal.removeEventListener("abort", close)
+    return browser.close()
+  }
+  signal.addEventListener("abort", close, { once: true })
+  try {
+    const tab = await browser.tab(undefined, signal)
+    return Object.assign(tab, { close })
   } catch (error) {
     await close()
     cancelled(signal)

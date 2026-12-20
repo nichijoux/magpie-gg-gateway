@@ -12,8 +12,8 @@ import { makeSite, COOKIE, MODEL, NAME, row } from "./site.mjs"
 const options = { timeout: 30000 }
 try { browserBinary() } catch { options.skip = "Chrome/Edge unavailable" }
 
-async function fixture(t) {
-  const site = await makeSite()
+async function fixture(t, settings, adapters) {
+  const site = await makeSite(settings, adapters)
   const directory = await mkdtemp(join(tmpdir(), "gg-test-browser-"))
   t.after(async () => {
     await site.close()

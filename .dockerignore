@@ -1,0 +1,10 @@
+**
+!index.mjs
+!package.json
+!src/
+src/**
+!src/*.mjs
+!docker/
+docker/**
+!docker/Dockerfile
+!docker/check.mjs

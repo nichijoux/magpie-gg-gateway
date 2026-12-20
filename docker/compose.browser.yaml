@@ -1,0 +1,16 @@
+# Merge with an existing Compose service named magpie. Paths are relative
+# to the existing project's first Compose file. Keep its data and ports.
+services:
+  magpie:
+    build:
+      context: ${GGGATEWAY_DIR:-./magpie-gg-gateway}
+      dockerfile: docker/Dockerfile
+      args:
+        MAGPIE_IMAGE: ${MAGPIE_IMAGE:-ghcr.io/yetone/magpie:latest}
+    image: magpie-gg-gateway:local
+    pull_policy: never
+    init: true
+    shm_size: 512mb
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=${GGGATEWAY_DIR:-./magpie-gg-gateway}/docker/seccomp.json

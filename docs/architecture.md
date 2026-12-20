@@ -40,19 +40,21 @@ flowchart LR
 
 ### 账号
 
-[入口](../index.mjs) 只读取用户配置的 `browserPath`。正式入口固定 Google AI Studio 为目标站点。测试替身由测试代码构造，粘贴的 JSON 无法指定跳转地址、进程路径或脚本。
+[入口](../index.mjs) 接受 `browserPath` 和 `browserIdleSeconds`。正式入口固定 Google AI Studio 为目标站点。测试替身由测试代码构造，粘贴的 JSON 无法指定跳转地址、进程路径或脚本。
 
-[provider.mjs](../src/provider.mjs) 向 Magpie 注册两种账号方式和一个文件入口。
+[provider.mjs](../src/provider.mjs) 注册 JSON 输入框和文件导入。桌面环境还提供独立窗口登录。
 
 1. 第一项采用 [Magpie 支持的秘密输入问题](https://github.com/yetone/magpie/blob/4bb6080fa8a0c44124409234c96d64afcbd4727e/internal/plugin/host.js#L3247-L3270)。`type: "api"` 表示直接提交表单，`keyless` 和单个 `password` 问题使用户只需粘贴 JSON。插件把登录结果按 [Magpie 的账号记录约定](https://github.com/yetone/magpie/blob/4bb6080fa8a0c44124409234c96d64afcbd4727e/internal/plugin/host.js#L3657-L3670) 交还给宿主。这里的 `access` 是本机随机目录标识，无法带到另一台机器使用。
 2. 第二项采用 [登录回调](https://github.com/yetone/magpie/blob/4bb6080fa8a0c44124409234c96d64afcbd4727e/internal/plugin/host.js#L3722-L3787)。设置 `opened: true`，由插件启动普通专用窗口，用户在 Google 页面完成验证后关闭它。登录期间不连接调试管道，插件不读取登录表单和验证码。
 3. [auth.import](https://github.com/yetone/magpie/blob/4bb6080fa8a0c44124409234c96d64afcbd4727e/internal/plugin/host.js#L3801-L3823) 接收文件内容。[import.mjs](../src/import.mjs) 对文件和输入框使用同一套解析逻辑，按账号返回结果。批量导入按顺序验证，避免同时启动大量浏览器。
 
-[profiles.mjs](../src/profiles.mjs) 只在读取到可用对话模型后发布账号。初次校验失败会尝试清理本次新建的目录。目录按 UUID 隔离，已有账号会核对已记录的身份。浏览器负责持久化会话，插件不在自己的模型缓存中复制 Cookie。账户资料仍属敏感数据，不能随安装包或日志分享。
+[profiles.mjs](../src/profiles.mjs) 只在读取到可用对话模型后发布账号。初次校验失败会尝试清理本次新建的目录。目录按 UUID 隔离，已有账号会核对已记录的身份。桌面方式保留浏览器资料。JSON 会话由 [session.mjs](../src/session.mjs) 以 AES-256-GCM 保存，使用随机密钥、每次独立生成的 IV 和绑定账号 UUID 的附加数据。每次操作成功后只同步该导入上下文中符合域名和有效期限制的 Cookie。不会读取用户日常浏览器。密钥随数据卷保存，单独复制会话文件无法恢复。账户资料仍属敏感数据，不能随安装包或日志分享。
 
 ### 目录与调用
 
-[browser.mjs](../src/browser.mjs) 通过子进程的私有管道连接专用的后台 Chromium 实例，不监听外部调试端口。每次打开资料时使用独立的 `--user-data-dir`。导入只写入经过筛选和过期检查的 Google Cookie。普通网页登录由用户自己操作。
+[browser.mjs](../src/browser.mjs) 通过子进程的私有管道连接专用的后台 Chromium 实例，不监听外部调试端口。网页登录和旧资料继续使用各自的 `--user-data-dir`。无桌面的 Linux 服务器直接显示粘贴框，容器配置见 [Docker 部署指南](docker.md)。
+
+[pool.mjs](../src/pool.mjs) 管理新导入的 JSON 账号。同一个插件宿主首次访问时启动一个浏览器，多个同时到达的账号共用一次启动。每个账号请求独立的 BrowserContext，所有存储操作都显式指定该上下文。每次请求创建新的页面并按 CDP 会话 ID 分发事件，结束后移除监听并关闭页面。取消只影响当前账号。空闲上下文最多保留 4 个。进程在全部请求完成且空闲达到阈值后关闭，默认 120 秒。独立的 Magpie CLI 进程不会跨进程共享浏览器。进程丢失后下一次请求按需启动并恢复已保存的会话，不重放中断的请求。
 
 在 Windows 的 Bun 宿主中，[browser-pipe.mjs](../src/browser-pipe.mjs) 用一个短生命周期的工作线程管理每次浏览器的两条管道，避免回收旧管道时干扰下一次连接。页面操作函数只在当前文档中编译一次，导航后重新获取引用。写入较长的消息时，按字节拆分并顺序发送。回归测试会在上一个浏览器退出后强制回收测试进程的旧对象，验证下一个页面能完整收到 880,000 字节的中文和表情文本。插件在实际运行时不主动触发垃圾回收。
 
@@ -66,7 +68,7 @@ Magpie 请求本地列表时只读磁盘。普通读取的缓存期为 15 分钟
 
 ## 如何复现
 
-需要 Node.js 22 以上、Bun 和 Chrome 或 Edge。真实宿主联调另需 Magpie 可执行文件。以下命令在插件目录运行。
+需要 Node.js 22 以上、Bun 和 Chromium Headless Shell、Chrome 或 Edge。真实宿主联调另需 Magpie 可执行文件。以下命令在插件目录运行。
 
 ```powershell
 npm test
@@ -78,7 +80,8 @@ npm run test:magpie
 
 - [账号测试](../test/accounts.test.mjs) 验证格式、错误、密钥不回显、本地缓存、账号隔离和模型归属。
 - [浏览器测试](../test/browser.test.mjs) 使用全新的临时资料，检查 Cookie 持久化、本机站点的模型发现、流式增量、拒绝、取消和页面回退。未找到浏览器时这些用例会标为跳过。
+- [浏览器池测试](../test/pool.test.mjs) 检查同进程并发隔离、取消、空闲回收、进程异常退出、会话落盘和恢复。
 - [协议测试](../test/protocol.test.mjs) 验证位置数组、分片、状态、历史、工具声明和 SSE 错误。
-- [宿主联调](../test/magpie.mjs) 启动便携式 Magpie，使用 [原生界面](../test/ui.mjs) 校验正式入口和错误输入。随后在临时插件入口注入[本机模拟站点](../test/site.mjs)，通过真实 Chrome 提交多行模拟 JSON，检查保存、文件导入、刷新、Chat、Responses、Messages 和 Gemini 格式。网页登录回调使用测试标记，无需登录任何个人账号。
+- [宿主联调](../test/magpie.mjs) 启动便携式 Magpie，使用 [原生界面](../test/ui.mjs) 校验正式入口和错误输入。随后在临时插件入口注入[本机模拟站点](../test/site.mjs)，通过真实 Chromium 浏览器提交多行模拟 JSON，检查保存、文件导入、刷新、Chat、Responses、Messages 和 Gemini 格式。网页登录回调使用测试标记，无需登录任何个人账号。
 
 联调不占用现有 Magpie 配置。模拟站点只验证接口与交互行为，无法确认 Google 当前为某个真实账号开放的模型，也无法证明每种 Google 网页布局都能正常工作。

@@ -18,3 +18,7 @@ storageState*.json
 *account*.json
 studio.json
 browser/
+session.bin
+session.key
+session.bin.*
+docker/.env

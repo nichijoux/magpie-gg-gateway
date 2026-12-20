@@ -66,13 +66,24 @@ function parseAccount(data, now) {
     if (cookie) unique.set([cookie.name, cookie.domain ?? cookie.url, cookie.path].join("\n"), cookie)
   }
   const cookies = [...unique.values()]
-  if (!cookies.some(c => LOGIN.test(c.name))) {
+  if (!hasLogin(cookies)) {
     throw invalid("没有有效的 Google 登录 Cookie。请导入自己的 AI Studio 会话 JSON，检查域名和过期时间。")
   }
   if (cookies.length > 512) throw invalid("单个账号的 Google Cookie 数量超出限制。")
   const index = data?.authUser ?? data?.authuser ?? data?.authUserIndex ?? 0
   if (!["string", "number"].includes(typeof index) || !/^\d{1,2}$/.test(String(index))) throw invalid("authUser 必须是 0 到 99 的账号序号。")
   return { cookies, authUser: Number(index) }
+}
+
+export const hasLogin = cookies => cookies.some(cookie => LOGIN.test(cookie.name))
+
+// Limit persisted data to the same Google hosts and fields accepted on
+// import. Never turn a partitioned cookie into an unpartitioned one.
+export function sessionCookies(rows) {
+  const now = Math.floor(Date.now() / 1000)
+  const cookies = rows.filter(row => row.domain && !row.partitionKey && !row.partitionKeyOpaque)
+    .map(row => cookieRow(row, now)).filter(Boolean)
+  return hasLogin(cookies) ? cookies : []
 }
 
 // One file may represent either a single browser session or several accounts.

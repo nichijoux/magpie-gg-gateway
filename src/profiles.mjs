@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { eligible } from "./catalog.mjs"
 import { cancelled, deadline, expired, safeError, StudioError } from "./errors.mjs"
+import { accountSession } from "./session.mjs"
 
 export const PROFILE_ID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 const TTL = 15 * 60 * 1000
@@ -52,7 +53,8 @@ export function createProfiles(directory, studio) {
       if (data.email && data.email !== auth.accountId) throw expired()
       const models = eligible(data.models, null)
       if (!models.length) throw expired()
-      return { folder, browser, data: { ...data, models } }
+      const session = data.isolated ? accountSession(root, auth.access) : undefined
+      return { folder, browser, session, data: { ...data, models } }
     } catch {
       throw expired()
     }
@@ -80,7 +82,9 @@ export function createProfiles(directory, studio) {
         await mkdir(browser, { mode: 0o700 })
         if (!cookies) await studio.login(browser, deadline(signal, 9 * 60 * 1000))
         cancelled(signal)
-        const data = snapshot(await studio.inspect(browser, authUser, cookies, signal), authUser)
+        const session = cookies ? accountSession(root, id) : undefined
+        const data = snapshot(await studio.inspect(browser, authUser, cookies, signal, session), authUser)
+        if (session) data.isolated = true
         if (previous?.studioVersion === 1 && previous.accountId?.includes("@") &&
             data.email !== previous.accountId) {
           throw new StudioError("登录的 Google 账号与原账号不一致，请使用原账号重新登录或选择新增账号。", 400)
@@ -88,13 +92,14 @@ export function createProfiles(directory, studio) {
         cancelled(signal)
         await save(folder, data)
         // Magpie stores a local, opaque profile reference, never a Google password
-        // or the JSON import. Chromium owns its own isolated session on disk.
+        // or the JSON import. Session storage is managed outside plugin-auth.
         return {
           type: "success", access: id, refresh: "", expires: 0,
           accountId: data.email || "AI Studio " + id.slice(0, 8),
           studioVersion: 1, plan: data.plan,
         }
       } catch (error) {
+        await studio.forget?.(id)
         // Only the fresh, never-published folder from this invocation.
         if (created) await rm(folder, { recursive: true, force: true, maxRetries: 4 }).catch(() => {})
         cancelled(signal)
@@ -103,11 +108,12 @@ export function createProfiles(directory, studio) {
     },
 
     async catalog(auth, { signal, refresh, local } = {}) {
-      const { folder, browser, data } = await checked(auth)
+      const { folder, browser, data, session } = await checked(auth)
       if (local || (!refresh && (busy.has(auth.access) || Date.now() - data.fetched < TTL))) return data
       return exclusive(auth.access, async () => {
         try {
-          const next = snapshot(await studio.inspect(browser, data.authUser, null, deadline(signal, 16500)), data.authUser)
+          const next = snapshot(await studio.inspect(browser, data.authUser, null, deadline(signal, 16500), session, data.email), data.authUser)
+          if (session) next.isolated = true
           if (data.email && next.email && data.email !== next.email) throw expired()
           next.email ??= data.email
           await save(folder, next)
@@ -120,11 +126,11 @@ export function createProfiles(directory, studio) {
     },
 
     async generate(auth, id, prompt, emit, signal) {
-      const { browser, data } = await checked(auth)
+      const { browser, data, session } = await checked(auth)
       const model = data.models.find(item => item.id === id)
       if (!model) throw new StudioError("该账号的模型列表没有此模型，请在 Magpie 中刷新。", 404)
       return exclusive(auth.access, () =>
-        studio.generate(browser, data.authUser, { ...model, email: data.email }, prompt, emit, signal))
+        studio.generate(browser, data.authUser, { ...model, email: data.email }, prompt, emit, signal, session))
     },
   }
 }

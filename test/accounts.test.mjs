@@ -100,14 +100,15 @@ async function fixture(t) {
   return { ...plugin, calls, state, root: profileRoot(directory) }
 }
 
-test("the real entry point offers a single masked prompt first and independent login", async () => {
+test("the entry point offers a masked prompt and only offers interactive login on desktops", async () => {
   const { config, auth, provider } = await GGGatewayPlugin()
   const settings = {}
   await config(settings)
   assert.equal(settings.provider.gggateway.name, "Google AI Studio · GG")
   assert.equal(provider.id, auth.provider)
   assert.equal(auth.maxConcurrency, 1)
-  assert.equal(auth.methods.length, 2)
+  const headless = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY
+  assert.equal(auth.methods.length, headless ? 1 : 2)
   const [paste, web] = auth.methods
   assert.equal(paste.type, "api")
   assert.equal(paste.keyless, true)
@@ -118,8 +119,15 @@ test("the real entry point offers a single masked prompt first and independent l
   const bundled = JSON.stringify([JSON.parse(COOKIE), JSON.parse(COOKIE)])
   assert.match(paste.prompts[0].validate(bundled), /批量/)
   assert.equal((await paste.authorize({ sessionJSON: bundled })).type, "failed")
-  assert.equal(web.type, "oauth")
+  if (headless) assert.equal(web, undefined)
+  else assert.equal(web.type, "oauth")
   assert.deepEqual(await provider.models({ models: {} }), {})
+})
+
+test("an explicit headless shell path never advertises interactive login", async () => {
+  const plugin = await GGGatewayPlugin({}, { browserPath: "/usr/bin/chromium-headless-shell" })
+  assert.deepEqual(plugin.auth.methods.map(method => method.type), ["api"])
+  await assert.rejects(GGGatewayPlugin({}, { browserIdleSeconds: -1 }), /browserIdleSeconds/)
 })
 
 test("paste and import never open login, credentials stay out of Magpie and the catalog", async t => {

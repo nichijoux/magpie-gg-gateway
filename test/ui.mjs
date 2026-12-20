@@ -43,10 +43,14 @@ export async function checkUI({ home, bin, options, url, validateOnly = false })
     await wait(() => !!document.querySelector('[data-pick*="AI Studio"]') || !!document.querySelector("#addProvider")?.offsetWidth)
     if (!await tab.evaluate(() => !!document.querySelector('[data-pick*="AI Studio"]'))) await click("#addProvider")
     await click('[data-pick*="AI Studio"]')
-    await wait(() => !!document.querySelector(".plugin-ask [data-method='0']"))
-    const buttons = await tab.evaluate(() => [...document.querySelectorAll(".plugin-ask [data-method]")].map(b => b.innerText))
-    assert.deepEqual(buttons, ["粘贴 AI Studio 会话 JSON", "在专用浏览器窗口登录 Google AI Studio"])
-    await click(".plugin-ask [data-method='0']")
+    // The portable Magpie host receives no DISPLAY or WAYLAND_DISPLAY. Its
+    // synthetic test provider injects a simulated interactive method.
+    if (!validateOnly || process.platform !== "linux") {
+      await wait(() => !!document.querySelector(".plugin-ask [data-method='0']"))
+      const buttons = await tab.evaluate(() => [...document.querySelectorAll(".plugin-ask [data-method]")].map(b => b.innerText))
+      assert.deepEqual(buttons, ["粘贴 AI Studio 会话 JSON", "在专用浏览器窗口登录 Google AI Studio"])
+      await click(".plugin-ask [data-method='0']")
+    }
     const field = ".plugin-ask input[type=password]"
     await wait(s => document.querySelector(s)?.getAttribute("aria-label")?.includes("Cookie JSON"), field)
     if (validateOnly && process.env.MAGPIE_UI_CAPTURE) {

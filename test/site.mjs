@@ -23,7 +23,7 @@ export function frame(text, finish, usage, thought = false) {
 export const packet = data => ")]}'\n" + JSON.stringify(data)
 const path = "/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/"
 
-export async function makeSite() {
+export async function makeSite(options = {}, adapters = {}) {
   const calls = []
   const pages = []
   const settings = { tier: [0], models: [row(), row("gemini-4-neon", "Neon", [3])], delay: 100 }
@@ -80,9 +80,11 @@ export async function makeSite() {
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
   const origin = "http://127.0.0.1:" + server.address().port
+  const studio = createStudio(options, { origin, login: async () => {}, ...adapters })
   return {
-    calls, pages, settings, origin, studio: createStudio({}, { origin, login: async () => {} }),
+    calls, pages, settings, origin, studio,
     async close() {
+      await studio.close()
       const closed = once(server, "close")
       server.close()
       server.closeAllConnections()

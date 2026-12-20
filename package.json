@@ -1,6 +1,6 @@
 {
   "name": "gggateway-magpie",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Google AI Studio for Magpie. Sign in locally or import your Google session JSON and discover your account's Playground models.",
   "type": "module",
   "main": "./index.mjs",
@@ -12,6 +12,12 @@
     "index.mjs",
     "src/*.mjs",
     "test/*.mjs",
+    ".dockerignore",
+    "docker/Dockerfile",
+    "docker/*.yaml",
+    "docker/*.mjs",
+    "docker/seccomp.json",
+    "docker/LICENSE.moby",
     "docs/*.md",
     "docs/paste-json.png",
     "README.md"

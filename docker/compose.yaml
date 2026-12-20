@@ -1,0 +1,26 @@
+# Standalone installation. Existing deployments should use compose.browser.yaml.
+name: magpie-gg
+services:
+  magpie:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        MAGPIE_IMAGE: ${MAGPIE_IMAGE:-ghcr.io/yetone/magpie:latest}
+    image: magpie-gg-gateway:local
+    pull_policy: never
+    init: true
+    restart: unless-stopped
+    shm_size: 512mb
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./seccomp.json
+    command: ["web", "--addr", "0.0.0.0:3430", "--no-open"]
+    ports:
+      - "127.0.0.1:3425:3425"
+      - "127.0.0.1:3430:3430"
+    volumes:
+      - magpie-config:/config
+
+volumes:
+  magpie-config:

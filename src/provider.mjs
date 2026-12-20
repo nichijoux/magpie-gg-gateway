@@ -82,7 +82,7 @@ export function createProvider(input, studio) {
             },
           }
         },
-      }],
+      }].filter(method => method.type !== "oauth" || studio.canLogin !== false),
       importFrom: "Choose your Google AI Studio session JSON (Google cookies or browser storage state).",
       importFroms: { zh: "选择自己的 Google AI Studio 会话 JSON 文件，支持 Google Cookie 列表和浏览器 storageState。" },
       async import(texts, { signal } = {}) {

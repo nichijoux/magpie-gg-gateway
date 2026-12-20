@@ -1,5 +1,6 @@
 import { setTimeout as pause } from "node:timers/promises"
-import { browserBinary, loginWindow, openBrowser } from "./browser.mjs"
+import { browserBinary, isShell, loginWindow, openBrowser } from "./browser.mjs"
+import { createPool } from "./pool.mjs"
 import { eligible, readDirectory, readTier } from "./catalog.mjs"
 import { cancelled, deadline, expired, safeError, StudioError } from "./errors.mjs"
 import { statusError, StudioFrames } from "./frames.mjs"
@@ -205,6 +206,7 @@ async function runPrompt(tab, origin, prompt, signal, emit) {
     let previous = "", stable = 0, noticed = false
     for (;;) {
       cancelled(signal)
+      if (tab.closed) throw new StudioError("浏览器连接中断，未重复提交这次请求。", 503)
       if (error) throw error
       if (result) return result
       if (!id) {
@@ -230,13 +232,18 @@ async function runPrompt(tab, origin, prompt, signal, emit) {
   }
 }
 
-export function createStudio({ browserPath } = {}, adapters = {}) {
+export function createStudio({ browserPath = process.env.GGGATEWAY_BROWSER_PATH, browserIdleSeconds } = {}, adapters = {}) {
   const origin = adapters.origin ?? STUDIO
   const open = adapters.open ?? openBrowser
   const login = adapters.login ?? loginWindow
-  async function visit(directory, signal, operation) {
+  const pool = createPool({ browserPath, browserIdleSeconds }, adapters.start)
+  const canLogin = !!adapters.login || (process.platform !== "linux" || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) &&
+    !(typeof browserPath === "string" && isShell(browserPath))
+  async function visit(directory, session, cookies, signal, operation) {
+    if (session) return pool.visit(session, cookies, signal, operation)
     const tab = await open({ binary: browserBinary(browserPath), directory, signal })
     try {
+      if (cookies) await tab.seed(cookies)
       return await operation(tab)
     } catch (error) {
       cancelled(signal)
@@ -246,19 +253,22 @@ export function createStudio({ browserPath } = {}, adapters = {}) {
     }
   }
   return {
+    canLogin, close: pool.close, forget: pool.forget,
     async login(directory, signal) {
-      await login({ binary: browserBinary(browserPath), directory, signal, url: pageURL(origin, 0) })
+      if (!canLogin) throw new StudioError("无桌面环境请在 Magpie 中粘贴会话 JSON 或导入文件。", 400)
+      await login({ binary: browserBinary(browserPath, { desktop: !adapters.login }), directory, signal, url: pageURL(origin, 0) })
     },
-    async inspect(directory, authUser, cookies, signal) {
+    async inspect(directory, authUser, cookies, signal, session, email) {
       const limit = deadline(signal, 35000)
-      return visit(directory, limit, async tab => {
-        if (cookies) await tab.seed(cookies)
-        return discover(tab, origin, authUser, limit)
+      return visit(directory, session, cookies, limit, async tab => {
+        const result = await discover(tab, origin, authUser, limit)
+        if (email && result.email && email !== result.email) throw expired()
+        return result
       })
     },
-    async generate(directory, authUser, model, prompt, emit, signal) {
+    async generate(directory, authUser, model, prompt, emit, signal, session) {
       const limit = deadline(signal, 600000)
-      return visit(directory, limit, async tab => {
+      return visit(directory, session, null, limit, async tab => {
         const ready = deadline(limit, 35000)
         try {
           await readyForPrompt(tab, origin, authUser, model, ready)
