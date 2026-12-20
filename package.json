@@ -1,0 +1,28 @@
+{
+  "name": "gggateway-magpie",
+  "version": "0.2.0",
+  "description": "Google AI Studio for Magpie. Sign in locally or import your Google session JSON and discover your account's Playground models.",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./server": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "src/*.mjs",
+    "test/*.mjs",
+    "docs/*.md",
+    "docs/paste-json.png",
+    "README.md"
+  ],
+  "keywords": ["magpie", "opencode-plugin", "gggateway", "google-ai-studio", "gemini"],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:magpie": "node test/magpie.mjs"
+  },
+  "magpie": {
+    "name": "Google AI Studio · GG",
+    "icon": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2048%2048%22%3E%3Crect%20width%3D%2248%22%20height%3D%2248%22%20rx%3D%2212%22%20fill%3D%22%23152943%22%2F%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%23ffd276%22%20stroke-width%3D%225%22%20stroke-linecap%3D%22round%22%20d%3D%22M36%2017A15%2015%200%201%200%2037%2031V24H24%22%2F%3E%3Cpath%20fill%3D%22%23eafbff%22%20d%3D%22M26%2012Q27%2016%2031%2017Q27%2018%2026%2022Q25%2018%2021%2017Q25%2016%2026%2012Z%22%2F%3E%3C%2Fsvg%3E"
+  }
+}
