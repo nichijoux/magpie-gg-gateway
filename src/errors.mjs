@@ -7,7 +7,7 @@ export class StudioError extends Error {
   }
 }
 
-export function safeError(error, fallback = "AI Studio 操作失败，请检查浏览器和网络后重试。") {
+export function safeError(error, fallback = "AI Studio 操作失败，请检查网络、登录状态和数据目录权限。") {
   if (error instanceof StudioError) return error
   if (error?.name === "TimeoutError") return new StudioError("等待 AI Studio 超时，请检查网络与登录状态。", 504)
   if (error?.name === "AbortError") return new StudioError("操作已取消。", 499)

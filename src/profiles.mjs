@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
-import { isAbsolute, join } from "node:path"
+import { dirname, isAbsolute, join } from "node:path"
 import { eligible } from "./catalog.mjs"
 import { cancelled, deadline, expired, safeError, StudioError } from "./errors.mjs"
 import { accountSession } from "./session.mjs"
@@ -19,9 +19,13 @@ function directoryOf(root, id) {
   return join(root, id)
 }
 
+export function backendRoot(directory) {
+  return join(dirname(profileRoot(directory)), "native")
+}
+
 async function ensureRealDirectory(path) {
   const info = await lstat(path)
-  if (!info.isDirectory() || info.isSymbolicLink()) throw new StudioError("专用浏览器目录无效。")
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new StudioError("账号数据目录无效。")
 }
 
 async function save(folder, data) {
@@ -37,18 +41,21 @@ function snapshot(result, authUser) {
   return { models, email: result.email, plan: result.plan, authUser, fetched: Date.now() }
 }
 
-export function createProfiles(directory, studio) {
+export function createProfiles(directory, studio, backend) {
   const root = profileRoot(directory)
   const busy = new Set()
 
   async function checked(auth) {
-    if (auth?.type !== "oauth" || auth?.studioVersion !== 1) throw expired()
+    if (auth?.type !== "oauth" || ![1, 2].includes(auth.studioVersion)) throw expired()
+    const managed = auth.studioVersion === 2
+    if (managed !== !!backend) throw new StudioError("账号来自其他运行模式，请在当前模式下重新粘贴此账号的完整 Cookie JSON。", 401)
     const folder = directoryOf(root, auth.access)
     const browser = join(folder, "browser")
     try {
       await ensureRealDirectory(folder)
-      await ensureRealDirectory(browser)
+      if (!managed) await ensureRealDirectory(browser)
       const data = JSON.parse(await readFile(join(folder, "catalog.json"), "utf8"))
+      if ((data.engine === "managed") !== managed || (managed && !data.email)) throw expired()
       if (!Array.isArray(data.models) || !Number.isInteger(data.authUser) || data.authUser < 0 || data.authUser > 99) throw expired()
       if (data.email && data.email !== auth.accountId) throw expired()
       const models = eligible(data.models, null)
@@ -79,14 +86,19 @@ export function createProfiles(directory, studio) {
         await ensureRealDirectory(root)
         await mkdir(folder, { mode: 0o700 })
         created = true
-        await mkdir(browser, { mode: 0o700 })
-        if (!cookies) await studio.login(browser, deadline(signal, 9 * 60 * 1000))
-        cancelled(signal)
-        const session = cookies ? accountSession(root, id) : undefined
-        const data = snapshot(await studio.inspect(browser, authUser, cookies, signal, session), authUser)
-        if (session) data.isolated = true
-        if (previous?.studioVersion === 1 && previous.accountId?.includes("@") &&
-            data.email !== previous.accountId) {
+        let data
+        if (backend) {
+          data = snapshot(await backend.connect(cookies, authUser, previous?.accountId, signal), authUser)
+          data.engine = "managed"
+        } else {
+          await mkdir(browser, { mode: 0o700 })
+          if (!cookies) await studio.login(browser, deadline(signal, 9 * 60 * 1000))
+          cancelled(signal)
+          const session = cookies ? accountSession(root, id) : undefined
+          data = snapshot(await studio.inspect(browser, authUser, cookies, signal, session), authUser)
+          if (session) data.isolated = true
+        }
+        if (previous?.accountId?.includes("@") && data.email !== previous.accountId) {
           throw new StudioError("登录的 Google 账号与原账号不一致，请使用原账号重新登录或选择新增账号。", 400)
         }
         cancelled(signal)
@@ -96,7 +108,7 @@ export function createProfiles(directory, studio) {
         return {
           type: "success", access: id, refresh: "", expires: 0,
           accountId: data.email || "AI Studio " + id.slice(0, 8),
-          studioVersion: 1, plan: data.plan,
+          studioVersion: backend ? 2 : 1, plan: data.plan,
         }
       } catch (error) {
         await studio.forget?.(id)
@@ -112,7 +124,11 @@ export function createProfiles(directory, studio) {
       if (local || (!refresh && (busy.has(auth.access) || Date.now() - data.fetched < TTL))) return data
       return exclusive(auth.access, async () => {
         try {
-          const next = snapshot(await studio.inspect(browser, data.authUser, null, deadline(signal, 16500), session, data.email), data.authUser)
+          const limit = deadline(signal, 16500)
+          const result = backend ? await backend.catalog(data.email, limit) :
+            await studio.inspect(browser, data.authUser, null, limit, session, data.email)
+          const next = snapshot(result, data.authUser)
+          if (backend) next.engine = "managed"
           if (session) next.isolated = true
           if (data.email && next.email && data.email !== next.email) throw expired()
           next.email ??= data.email
@@ -123,6 +139,14 @@ export function createProfiles(directory, studio) {
           throw safeError(error)
         }
       })
+    },
+
+    async forward(auth, body, signal) {
+      const { data } = await checked(auth)
+      if (!backend || !data.models.some(item => item.id === body.model)) {
+        throw new StudioError("该账号的模型列表没有此模型，请在 Magpie 中刷新。", 404)
+      }
+      return backend.forward(data.email, body, signal)
     },
 
     async generate(auth, id, prompt, emit, signal) {

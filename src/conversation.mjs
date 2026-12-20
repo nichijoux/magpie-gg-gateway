@@ -12,7 +12,7 @@ function textOf(value) {
   }).join("\n")
 }
 
-export function conversation(body) {
+export function chatInput(body) {
   const id = typeof body?.model === "string" && body.model.startsWith("pg-") ? body.model.slice(3) : ""
   if (!MODEL.test(id)) throw new StudioError("请选择 AI Studio 列表中的 pg- 模型。", 400)
   if (!Array.isArray(body.messages) || !body.messages.length) throw new StudioError("消息列表不能为空。", 400)
@@ -25,6 +25,11 @@ export function conversation(body) {
     if (item.role === "tool") message.tool_call_id = item.tool_call_id
     return message
   })
+  return { id, messages }
+}
+
+export function conversation(body) {
+  const { id, messages } = chatInput(body)
   const instructions = []
   const choice = body.tool_choice
   const forced = choice?.function?.name

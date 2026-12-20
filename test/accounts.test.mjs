@@ -114,7 +114,9 @@ test("the entry point offers a masked prompt and only offers interactive login o
   assert.equal(paste.keyless, true)
   assert.equal(paste.prompts.length, 1)
   assert.equal(paste.prompts[0].type, "password")
-  assert.equal(paste.prompts[0].validate(COOKIE), undefined)
+  const full = JSON.stringify({ SAPISID: "fixture", "__Secure-1PSID": "fixture",
+    "__Secure-1PAPISID": "fixture", "__Secure-3PAPISID": "fixture" })
+  assert.equal(paste.prompts[0].validate(full), undefined)
   assert.match(paste.prompts[0].validate("[invalid"), /JSON/)
   const bundled = JSON.stringify([JSON.parse(COOKIE), JSON.parse(COOKIE)])
   assert.match(paste.prompts[0].validate(bundled), /批量/)

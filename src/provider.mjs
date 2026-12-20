@@ -7,10 +7,12 @@ import { STUDIO } from "./studio.mjs"
 
 const ID = "gggateway"
 
-function pastedAccount(text) {
+function pastedAccount(text, backend) {
   const entries = parseAccounts(text)
   if (entries.length !== 1) return { error: "输入框一次添加一个账号。批量添加请使用“从文件导入账号”。" }
-  return entries[0]
+  const [entry] = entries
+  if (!entry.error && backend) entry.error = backend.validate(entry.cookies)
+  return entry
 }
 
 async function importFiles(profiles, texts, signal) {
@@ -30,8 +32,8 @@ async function importFiles(profiles, texts, signal) {
   return results
 }
 
-export function createProvider(input, studio) {
-  const profiles = createProfiles(input?.directory, studio)
+export function createProvider(input, studio, backend) {
+  const profiles = createProfiles(input?.directory, studio, backend)
   return {
     async config(config) {
       config.provider ??= {}
@@ -58,13 +60,13 @@ export function createProvider(input, studio) {
           messages: { zh: "粘贴一个 Google AI Studio 账号的 Cookie JSON" },
           placeholder: '[{"name":"…","value":"…","domain":".google.com"}]',
           validate(value) {
-            try { return pastedAccount(value).error }
+            try { return pastedAccount(value, backend).error }
             catch (error) { return safeError(error).message }
           },
         }],
         async authorize(inputs, { account, signal } = {}) {
           let entry
-          try { entry = pastedAccount(inputs?.sessionJSON) }
+          try { entry = pastedAccount(inputs?.sessionJSON, backend) }
           catch (error) { return { type: "failed", error: safeError(error).message } }
           if (entry.error) return { type: "failed", error: entry.error }
           return profiles.connect({ ...entry, previous: account, signal })
@@ -82,7 +84,7 @@ export function createProvider(input, studio) {
             },
           }
         },
-      }].filter(method => method.type !== "oauth" || studio.canLogin !== false),
+      }].filter(method => method.type !== "oauth" || (!backend && studio.canLogin !== false)),
       importFrom: "Choose your Google AI Studio session JSON (Google cookies or browser storage state).",
       importFroms: { zh: "选择自己的 Google AI Studio 会话 JSON 文件，支持 Google Cookie 列表和浏览器 storageState。" },
       async import(texts, { signal } = {}) {
@@ -91,7 +93,7 @@ export function createProvider(input, studio) {
       async loader(getAuth) {
         return {
           baseURL: STUDIO,
-          apiKey: "local-browser",
+          apiKey: backend ? "local-managed" : "local-browser",
           fetch: (resource, init) => chatFetch(profiles, getAuth, resource, init),
         }
       },

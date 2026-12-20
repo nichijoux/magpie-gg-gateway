@@ -1,7 +1,7 @@
 {
   "name": "gggateway-magpie",
-  "version": "0.3.0",
-  "description": "Google AI Studio for Magpie. Sign in locally or import your Google session JSON and discover your account's Playground models.",
+  "version": "0.4.0",
+  "description": "Google AI Studio for Magpie. Paste session JSON in Docker without Chromium or sign in on a desktop.",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
@@ -25,7 +25,8 @@
   "keywords": ["magpie", "opencode-plugin", "gggateway", "google-ai-studio", "gemini"],
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "test:magpie": "node test/magpie.mjs"
+    "test:magpie": "node test/magpie.mjs",
+    "test:managed": "node test/magpie.mjs --managed"
   },
   "magpie": {
     "name": "Google AI Studio · GG",

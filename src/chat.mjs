@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { conversation, parseCalls } from "./conversation.mjs"
+import { chatInput, conversation, parseCalls } from "./conversation.mjs"
 import { cancelled, safeError, StudioError } from "./errors.mjs"
 import { STUDIO } from "./studio.mjs"
 
@@ -92,6 +92,55 @@ function streamReply(profiles, auth, job, base, parent) {
   })
 }
 
+// Keep the client-facing pg- ID and don't expose private backend diagnostics.
+// Decode whole SSE lines, never whole answers, so tool deltas and usage survive.
+function managedStream(body, model) {
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  let pending = ""
+  function line(value, controller) {
+    if (!value.startsWith("data:")) return
+    const raw = value.slice(5).trim()
+    if (!raw) return
+    let data = raw
+    if (raw !== "[DONE]") {
+      try {
+        const chunk = JSON.parse(raw)
+        if (chunk.error || !Array.isArray(chunk.choices)) throw new Error()
+        data = JSON.stringify({ ...chunk, model })
+      } catch {
+        data = JSON.stringify(failure(new StudioError("AI Studio 的流式响应中断。")))
+      }
+    }
+    controller.enqueue(encoder.encode("data: " + data + "\n\n"))
+  }
+  return body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n")
+      pending = lines.pop()
+      for (const value of lines) line(value, controller)
+    },
+    flush(controller) { line(pending + decoder.decode(), controller) },
+  }))
+}
+
+async function managedReply(profiles, auth, input, signal) {
+  const { id, messages } = chatInput(input)
+  const response = await profiles.forward(auth, { ...input, messages, model: id }, signal)
+  if (input.stream === true) {
+    if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
+      await response.body?.cancel()
+      throw new StudioError("AI Studio 未返回流式响应。")
+    }
+    return new Response(managedStream(response.body, input.model), {
+      headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store" },
+    })
+  }
+  const data = await response.json()
+  if (!Array.isArray(data?.choices) || data.error) throw new StudioError("AI Studio 对话响应无效。")
+  return Response.json({ ...data, model: input.model })
+}
+
 export async function chatFetch(profiles, getAuth, resource, init) {
   try {
     const request = new Request(resource, init)
@@ -103,8 +152,9 @@ export async function chatFetch(profiles, getAuth, resource, init) {
     let input
     try { input = await request.json() }
     catch { throw new StudioError("请求正文应为 JSON。", 400) }
-    const job = conversation(input)
     const auth = await getAuth()
+    if (auth?.studioVersion === 2) return await managedReply(profiles, auth, input, request.signal)
+    const job = conversation(input)
     const base = { id: "chatcmpl-" + randomUUID(), created: Math.floor(Date.now() / 1000), model: input.model }
     if (job.stream) return streamReply(profiles, auth, job, base, request.signal)
     const { message, reason, usage } = await complete(profiles, auth, job, null, request.signal)

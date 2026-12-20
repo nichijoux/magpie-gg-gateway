@@ -20,10 +20,10 @@ function rows(source) {
   throw invalid("未找到 Cookie 列表。请选择浏览器导出的账号 JSON。")
 }
 
-// Only import the selected account's Google cookies into a new browser profile.
+// Only import the selected account's Google cookies.
 // Ignore exported origins, local storage, navigation URLs and executable options.
 function cookieRow(row, now) {
-  if (!isRow(row) || typeof row.value !== "string") return
+  if (!isRow(row) || typeof row.value !== "string" || row.partitionKey || row.partitionKeyOpaque) return
   const name = row.name.trim()
   const value = row.value
   if (!NAME.test(name) || !value || /[^!-~]|;/.test(value) || name.length + value.length > 4096) return

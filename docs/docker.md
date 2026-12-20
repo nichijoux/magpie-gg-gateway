@@ -1,105 +1,84 @@
-# 在 Docker 里使用 Google AI Studio · GG
+# 在原有 Magpie 容器中使用 Google AI Studio · GG
 
-插件从 0.3.0 起支持 Debian 的 `chromium-headless-shell`。镜像会安装无头浏览器及依赖，并把插件放在 `/opt/magpie-gg-gateway`。无需桌面、VNC、Playwright、Puppeteer 或额外的调试端口。插件仍会在容器里打开 AI Studio 网页。
+0.4.0 起，[Magpie 官方镜像](https://usemagpie.ai/docs/docker) 可直接使用。Linux amd64 和 arm64 默认在容器里托管 [AIStudio2API v0.4.1](https://github.com/Mag1cFall/AIStudio2API/releases/tag/v0.4.1)。插件使用它的 Cookie 导入和模型接口。服务器无需安装 Chrome、Edge、Chromium、VNC，也无需增加容器、端口或特权。
 
-## 已有 Magpie 服务
+## 1. 安装或更新插件
 
-以下以 Linux、Docker Compose v2、服务名 `magpie`、原文件 `compose.yaml` 为例。请在**原 Compose 项目目录**操作。如果原来使用 `docker-compose.yml`，更改 `BASE`。若服务名不同，请同步修改 [叠加配置](../docker/compose.browser.yaml) 的服务名和命令中的 `magpie`。原来的项目名和其他 Compose 文件也要继续沿用。
+示例中的容器叫 `magpie`。如果使用 Compose，也可以把 `docker exec magpie` 换成 `docker compose exec magpie`。保留现有 `/config` 持久卷，确保运行 Magpie 的用户可以在其中写入和执行程序。
 
-### 1. 核对镜像和数据卷
-
-```sh
-BASE=compose.yaml
-docker compose -f "$BASE" config --services
-CID=$(docker compose -f "$BASE" ps -q magpie)
-docker inspect "$CID" --format '{{.Config.Image}} {{range .Mounts}}{{.Destination}}={{.Source}} {{end}}'
-docker exec "$CID" cat /etc/os-release
-```
-
-适用范围为 [Magpie 官方镜像](https://usemagpie.ai/docs/docker) 的 Debian 13 版本。先确认 `/config` 指向你现有的持久卷或绑定目录，并备份该卷。没有持久化挂载时，请先做好数据迁移再重建。不要执行 `docker compose down -v`。
-
-### 2. 添加浏览器并重建这一个服务
+**已经通过 GitHub 安装**时，在 Magpie 插件页更新 `nichijoux/magpie-gg-gateway`。也可用以下命令，注意 `plugin update` 会更新已安装的所有插件。
 
 ```sh
-git clone --depth 1 https://github.com/nichijoux/magpie-gg-gateway.git
-OVERLAY=magpie-gg-gateway/docker/compose.browser.yaml
-
-# 默认基于 ghcr.io/yetone/magpie:latest。原服务使用固定版本时，请显式指定原镜像。
-# export MAGPIE_IMAGE=ghcr.io/yetone/magpie:你的版本号
-
-docker compose -f "$BASE" -f "$OVERLAY" config --quiet
-docker compose -f "$BASE" -f "$OVERLAY" up -d --build --no-deps magpie
-docker compose -f "$BASE" -f "$OVERLAY" exec -T magpie node /opt/magpie-gg-gateway/docker/check.mjs
+docker exec magpie magpie plugin update
+docker exec magpie magpie plugin list
 ```
 
-成功时最后一行显示 `OK  isolated Chromium context, private pipe and page rendering`。自检在容器中启动无头浏览器，创建隔离上下文并渲染内置测试页。它不读取账号，不访问 Google，不消耗模型额度。
-
-叠加文件保留原服务的端口、环境、启动命令和数据卷，设置自建镜像、`init`、512 MiB 共享内存上限及浏览器沙箱规则。若已有自定义 `build`、`security_opt`、镜像自动更新或其他自行维护的加固配置，先核对合并结果。已有 seccomp 策略时请由管理员审查规则并合并为一份。
-
-**后续启动也要带上这份叠加文件**，否则 Compose 可能切回原镜像。可将两个 `-f` 参数保留在原部署命令里，或在 Linux 项目的 `.env` 中按原有顺序设置 `COMPOSE_FILE=compose.yaml:magpie-gg-gateway/docker/compose.browser.yaml`。如果已有其他配置文件，不要覆盖它们。
-
-### 3. 启用插件
-
-- **已安装这个 GitHub 插件**。在 Magpie 的插件页更新 `nichijoux/magpie-gg-gateway` 到 0.3.0 或更新版本。仅重建镜像不会升级 `/config` 里原先注册的 GitHub 插件。保持一个启用的 `gggateway` 供应商即可。
-- **从未安装，或已停用旧入口并准备使用镜像内的版本**。执行以下命令。首次加载时 Magpie 可能需要联网下载 Bun。
+**第一次添加**时运行
 
 ```sh
-docker compose -f "$BASE" -f "$OVERLAY" exec magpie magpie plugin add /opt/magpie-gg-gateway
+docker exec magpie magpie plugin add github:nichijoux/magpie-gg-gateway
+docker exec magpie magpie plugin list
 ```
 
-在 Magpie Web 界面选择 **供应商 → 添加供应商 → 来自插件 → Google AI Studio · GG**。无桌面环境会直接显示遮蔽输入框。粘贴**自己的完整 Google Cookie JSON**，点“下一步”。也可以用“从文件导入账号”。不要把 Cookie 放在 Dockerfile、Compose 环境变量或命令行参数里。
+确认看到 `gggateway-magpie 0.4.0` 或更新版本，状态为 `on`。如果网页还在显示旧入口，请刷新页面。必要时在空闲时重启 Magpie 容器。
 
-从 0.2.x 升级后，已有账号保留原浏览器资料。需要启用进程复用时，用新版重新粘贴 JSON。若首次访问需要同意条款、验证身份或完成初始设置，请先在自己的桌面浏览器上完成，再导入新会话。
+- 旧版本从 `/opt/magpie-gg-gateway` 等路径安装时，GitHub 更新不会覆盖本地目录。请先在插件页停用旧入口，再添加 GitHub 版，只启用一个提供 `gggateway` 的插件。
+- 官方镜像无需填写插件选项。此前主动启用了浏览器模式，或沿用了自建镜像时，可在该插件选项中设置 `{"engine":"managed"}`。如需要保留其他选项，只修改 `engine`。
+- 从 0.2 / 0.3 的浏览器模式切换后，旧账号需要**重新粘贴一次 JSON**。插件不会自动把旧浏览器资料交给新后端。要继续使用旧资料，可选择[可选浏览器模式](docker-browser.md)。
+
+## 2. 在 Magpie 输入框登录
+
+1. 在自己的电脑上确认该 Google 账号能正常打开 [AI Studio](https://aistudio.google.com/) 并完成首次设置。在已登录页面导出完整的 Google Cookie JSON，包含 HttpOnly Cookie。
+2. 通过受保护的连接打开 Magpie，选择 **供应商 → 添加供应商 → 来自插件 → Google AI Studio · GG**。已有账号可选重新登录。
+3. 粘贴一个账号的 JSON，点 **下一步**。支持多行 Cookie 数组、storageState 和[其他 JSON 结构](../README.md#可以粘贴什么)。插件只显示本地输入框。多个账号可用“从文件导入账号”。
+4. 首次导入时插件自动下载约 27 MB 的 Linux 压缩包，校验压缩包和可执行文件的 SHA-256 后启动本地服务。成功后选择 `gggateway/pg-…` 模型。实际可用列表以该账号的返回结果为准。
+
+可用以下命令查看账号和刷新模型。`provider test` 会发出真实请求，可能消耗额度。
 
 ```sh
-docker compose -f "$BASE" -f "$OVERLAY" exec magpie magpie accounts gggateway
-docker compose -f "$BASE" -f "$OVERLAY" exec magpie magpie provider refresh gggateway
+docker exec magpie magpie accounts gggateway
+docker exec magpie magpie provider refresh gggateway
+# 可选
+docker exec magpie magpie provider test gggateway
 ```
 
-选择刷出的 `gggateway/pg-…` 模型即可。需要验证生成时再执行 `magpie provider test gggateway`，这会实际向 Google 提交请求。
+## 可选自检与离线安装
 
-### 更新和回滚
-
-更新本地检出的插件后，重建镜像以更新镜像内的代码和浏览器。使用 GitHub 注册的插件还要在 Magpie 内更新。为获取最新系统安全修复，可定期执行 `docker compose -f "$BASE" -f "$OVERLAY" build --pull --no-cache magpie` 后再用相同的两个 `-f` 启动。构建阶段需要访问 GHCR 和 Debian 仓库。
-
-回滚到原镜像前，如果启用的是 `/opt/magpie-gg-gateway` 本地入口，请先在插件页停用该入口。然后仅使用原 Compose 文件执行 `docker compose -f "$BASE" up -d --no-deps magpie`，保持相同的项目名和 `/config` 卷。如需还原升级前的账号记录，请使用自己的备份。
-
-## 全新安装
-
-已有服务请使用上面的叠加配置。下面的独立示例会创建一个新的 Compose 项目和数据卷，默认只向宿主机回环地址映射 3425、3430。
+使用 GitHub 版插件时，如首次登录下载超时，先在服务器上运行自检。它使用容器中的 Node 安装并检查后端，成功时输出 `OK`。无需输入任何 Cookie，也不主动发送对话。
 
 ```sh
-git clone --depth 1 https://github.com/nichijoux/magpie-gg-gateway.git
-cd magpie-gg-gateway/docker
-docker compose -p magpie-gg up -d --build
-docker compose -p magpie-gg exec -T magpie node /opt/magpie-gg-gateway/docker/check.mjs
-docker compose -p magpie-gg exec magpie magpie plugin add /opt/magpie-gg-gateway
+docker exec magpie node /config/magpie/plugins/node_modules/gggateway-magpie/docker/managed.mjs
 ```
 
-按 [Magpie 的 Web 访问说明](https://usemagpie.ai/docs/docker) 使用管理链接，远程访问建议用 SSH 隧道或受保护的 HTTPS 反向代理。管理链接含访问密钥，请勿分享。后续在相同目录沿用 `-p magpie-gg`。
+如果容器不能下载 GitHub Releases，可在能访问 GitHub 的设备上从[固定版本发布页](https://github.com/Mag1cFall/AIStudio2API/releases/tag/v0.4.1)选择压缩包。运行 `docker exec magpie uname -m` 确认架构。
 
-## 只用 docker run 或 NAS 管理面板
-
-在克隆的项目根目录执行 `docker build -f docker/Dockerfile -t magpie-gg-gateway:local .`。在原容器的部署配置里将镜像替换为 `magpie-gg-gateway:local`，保留其余参数，加入下列选项。`seccomp.json` 是宿主机上 Docker 客户端读取的文件，无需挂载进容器。
-
-```sh
---init --shm-size=512m \
---security-opt no-new-privileges=true \
---security-opt "seccomp=$PWD/docker/seccomp.json"
-```
-
-重新创建容器后，运行 `docker exec <容器名> node /opt/magpie-gg-gateway/docker/check.mjs`。如果面板无法配置自定义 seccomp，请改用 Docker Compose 或联系管理员。
-
-## 沙箱和常见问题
-
-| 现象 | 检查方法 |
+| 架构 | 文件 |
 | --- | --- |
-| 仍提示找不到 Chrome 或 Edge | 先看自检结果和 Magpie 里启用的插件版本。容器应有 `/usr/lib/chromium/chromium-headless-shell`。删除指向宿主机的旧 `browserPath`，它的优先级高于镜像内的 `GGGATEWAY_BROWSER_PATH`。 |
-| 沙箱启动失败、`No usable sandbox` | 以默认 `nonroot` 用户运行，核对自检和 `docker inspect` 中的 seccomp 配置。宿主机必须允许非特权用户命名空间。AppArmor、托管平台或嵌套容器还可能有额外限制，请让管理员按本机策略检查。 |
-| 浏览器打开后异常退出 | 检查内存限制和 `/dev/shm`，确认 `/tmp` 和 `/config` 可写。自定义极简能力列表也会影响沙箱启动。 |
-| 自检通过，但登录返回 401、403 或无模型 | 检查服务器访问 Google 的网络、账号权限、会话有效期和初次设置。自检只确认本地运行环境。不要在 issue 中附上会话、密钥或完整日志。 |
-| 输入框报 `unexpected EOF` | Magpie 的输入请求有大小限制，可仅粘贴 `cookies` 数组或在界面导入 JSON 文件。 |
+| `x86_64` | `aistudio2api-v0.4.1-linux-amd64.tar.gz` |
+| `aarch64` | `aistudio2api-v0.4.1-linux-arm64.tar.gz` |
 
-[seccomp.json](../docker/seccomp.json) 以 [Moby 默认策略 8c7b0d2](https://github.com/moby/profiles/blob/8c7b0d245fcc96dcb12ded02e1c2a976933cda90/seccomp/default.json) 为基础，按 [Apache 2.0 许可证](../docker/LICENSE.moby) 分发。文件中四条标有 `Added for Chromium sandbox` 的规则允许 `unshare(CLONE_NEWUSER)` 和 `clone` 的三种命名空间组合，即用户、PID、用户加 PID 加网络。其余条目与该上游版本一致。该策略作用于整个 Magpie 容器，包括其中的其他插件，可能和本机 Docker 的内置版本不同。请只运行可信插件。不要启用特权容器、关闭 seccomp 或禁用浏览器沙箱。
+将对应文件传至 Docker 宿主机，在文件所在目录执行以下命令。下例为 amd64，arm64 请改文件名。不要解压或重打包。传入本地压缩包也会执行两次校验，哈希见 [install.mjs](../src/install.mjs)。
 
-本次在 Linux amd64 上以 Docker 29、Compose 2.40、Magpie v0.1.6969 和 Chromium Headless Shell 156 验证。临时测试引擎没有启用默认网桥，构建时单独指定了网络，离线上游测试使用本地模拟网页。没有使用个人 Google 账号，也未实测 ARM64 或你的服务器。
+```sh
+docker cp aistudio2api-v0.4.1-linux-amd64.tar.gz magpie:/tmp/gg-backend.tar.gz
+docker exec magpie node /config/magpie/plugins/node_modules/gggateway-magpie/docker/managed.mjs /tmp/gg-backend.tar.gz
+```
+
+自检成功后回到步骤 2。离线安装只解决程序下载，正常登录和使用仍需服务器能够访问 Google AI Studio。
+
+## 排查
+
+| 现象 | 处理 |
+| --- | --- |
+| 提示找不到 Chrome 或 Edge | 核对插件版本、启用入口及 `engine`。切换到 `managed`，重新粘贴完整 JSON。 |
+| 输入框提示缺少 Cookie | 检查是否包含有效的 `__Secure-1PSID`、`SAPISID`、`__Secure-1PAPISID`、`__Secure-3PAPISID`，以及域、路径和过期时间。需完整会话。 |
+| `unexpected EOF` | 只粘贴 `cookies` 数组，或通过 Magpie 导入文件。 |
+| 下载、执行或鉴权失败 | 运行上面的自检。确认 `/config` 支持执行和硬链接，检查空间、权限及网络。官方镜像已有 `curl`、`tar`、`gzip`、`flock`。升级后若旧后端仍在运行，在无请求时重启容器。 |
+| 导入失败、无模型或提示验证 | 确认服务器能访问 AI Studio，账号有权限且无需补充验证。多账号会话的 `authUser` 从 0 开始。会话过期或设备绑定失效时，重新导出和粘贴。 |
+| 刷新时有模型，调用时返回 429 | 检查该账号额度并稍后重试。插件固定使用选定的账号。 |
+
+## 运行和数据
+
+- 后端在容器内以 Magpie 用户运行，使用随机的回环端口、独立管理密码和 API 密钥。Magpie 命令行与网页共享同一个进程。后端按需启动，容器停止时退出，下次使用时自动恢复。停用插件后如需立即结束后端，可在空闲时重启容器。
+- 默认目录为 `/config/magpie/gggateway/`。`native/bin/` 存放已校验的程序，`native/auth/` 和 `native/runtime/` 是后端的私有账号和运行数据，`native/service.json` 含本地鉴权信息。`profiles/<UUID>/catalog.json` 记录账号和模型。整卷及备份均应按登录凭据保护，不要将其提交、共享或作为日志上传。
+- Magpie 移除账号后，后端可能保留已导入的会话。相同邮箱再次导入会更新后端中的该账号。需要撤销访问时，请在 Google 安全设置中退出对应会话。若要清理全部托管数据，先确认无其他账号使用、停止容器并核对卷路径，再清理该插件的 `native/` 目录，保留 Magpie 其他数据。

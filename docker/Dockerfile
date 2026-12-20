@@ -13,6 +13,6 @@ COPY docker/check.mjs /opt/magpie-gg-gateway/docker/check.mjs
 RUN cd /opt/magpie-gg-gateway && chmod 0755 . src docker \
     && chmod 0644 package.json index.mjs src/*.mjs docker/check.mjs
 USER nonroot
-ENV GGGATEWAY_BROWSER_PATH=/usr/lib/chromium/chromium-headless-shell
+ENV GGGATEWAY_ENGINE=browser GGGATEWAY_BROWSER_PATH=/usr/lib/chromium/chromium-headless-shell
 RUN test -r /opt/magpie-gg-gateway/index.mjs && test ! -w /opt/magpie-gg-gateway/index.mjs \
     && node --check /opt/magpie-gg-gateway/docker/check.mjs

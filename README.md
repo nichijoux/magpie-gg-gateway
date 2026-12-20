@@ -2,13 +2,22 @@
 
 Magpie 的本地供应商插件，ID 为 `gggateway`。可以**在 Magpie 的输入框直接粘贴 Google 会话 JSON**，也可以选择网页登录。登录成功后，插件会读取账号的 AI Studio 对话模型，交给 Magpie 列出和调用。
 
-无需手机、GGGateway 服务、网关地址或 API Key。**粘贴 JSON 和导入文件都不会跳转或弹窗**。运行 Magpie 的环境需要能访问 Google AI Studio，并安装 Chromium Headless Shell、Chrome 或 Edge。
+**Docker 和无桌面的 Linux 服务器不需要安装浏览器。** 0.4.0 起，插件在首次使用时自动安装和托管 [AIStudio2API v0.4.1](https://github.com/Mag1cFall/AIStudio2API/releases/tag/v0.4.1)。直接在 Magpie 粘贴自己的 Cookie JSON，无需打开新页面、填写网关地址或 API Key。桌面端仍支持专用窗口登录。
 
 ## Docker 安装或升级
 
-请先看 **[Docker 部署指南](docs/docker.md)**。0.3.0 提供基于官方 Magpie 的 [Dockerfile](docker/Dockerfile)、[现有服务叠加配置](docker/compose.browser.yaml) 和 [全新安装配置](docker/compose.yaml)。镜像包含精简的 Chromium 无头浏览器和本插件，无需桌面。只在宿主机安装浏览器无法供容器内的插件使用。
+保留现有 Magpie 官方镜像和 `/config` 卷。首次安装时执行
 
-新导入的 JSON 账号复用同一个后台浏览器进程，账号之间用独立的浏览器上下文隔离。页面用完即关，整个进程默认空闲 120 秒后退出。仍会加载 AI Studio 网页。
+```sh
+docker exec magpie magpie plugin add github:nichijoux/magpie-gg-gateway
+docker exec magpie magpie plugin list
+```
+
+已安装的用户在 Magpie 插件页更新到 **0.4.0** 或更新版本。也可以运行 `docker exec magpie magpie plugin update`，这会更新所有已安装的插件。从旧版浏览器模式切换后，请在供应商页**重新粘贴一次完整的 Cookie JSON**。无需重建镜像。若之前配置了浏览器模式，可在插件选项设置 `{"engine":"managed"}`。
+
+- [Docker 使用、自检和离线安装](docs/docker.md)
+- [实现原理和测试](docs/architecture.md)
+- [可选浏览器镜像与旧账号](docs/docker-browser.md)
 
 ## 本地安装
 
@@ -37,7 +46,9 @@ magpie plugin add .
 ```json
 [
   { "domain": ".google.com", "name": "SAPISID", "value": "EXAMPLE_ONLY", "path": "/", "secure": true },
-  { "domain": ".google.com", "name": "SID", "value": "EXAMPLE_ONLY", "path": "/", "httpOnly": true }
+  { "domain": ".google.com", "name": "__Secure-1PSID", "value": "EXAMPLE_ONLY", "path": "/", "httpOnly": true },
+  { "domain": ".google.com", "name": "__Secure-1PAPISID", "value": "EXAMPLE_ONLY", "path": "/", "secure": true },
+  { "domain": ".google.com", "name": "__Secure-3PAPISID", "value": "EXAMPLE_ONLY", "path": "/", "secure": true }
 ]
 ```
 
@@ -51,7 +62,7 @@ magpie plugin add .
 | Cookie 请求头的 JSON 包装 | `{"cookie":"SAPISID=…; SID=…"}` |
 | 一个会话登录了多个 Google 账号 | `{"authUser":1,"cookies":[…]}`，序号从 0 开始 |
 
-输入框每次处理一个账号。导入时会检查域名、过期时间以及 `SAPISID`、`__Secure-1PAPISID`、`__Secure-3PAPISID` 之一是否存在。通过格式检查后还要由 Google 接受会话并返回模型。单独的 API Key、Google Cloud 服务账号文件、OAuth 客户端密钥和配额配置都不能用来恢复网页登录。
+输入框每次处理一个账号。插件检查 Cookie 的域名、过期时间和完整性。托管模式要求至少包含 `__Secure-1PSID`、`SAPISID`、`__Secure-1PAPISID` 和 `__Secure-3PAPISID`，请直接使用完整导出，保留 HttpOnly Cookie。上表仅表示结构，登录仍需通过 Google 验证。单独的 API Key、Google Cloud 服务账号文件、OAuth 客户端密钥和配额配置无法恢复网页登录。
 
 实测版本的 [Magpie 输入框接口](https://github.com/yetone/magpie/blob/4bb6080fa8a0c44124409234c96d64afcbd4727e/internal/gui/plugins.go#L1143-L1190) 对整个请求有 64 KiB 的限制，包含 JSON 转义和外层字段。若粘贴整份浏览器存储状态出现 `unexpected EOF`，可以只复制其中的 `cookies` 数组，或在 Magpie 中直接导入文件。
 
@@ -84,19 +95,20 @@ magpie provider refresh gggateway
 
 模型 ID 形如 `gggateway/pg-<AI Studio 模型 ID>`。以刷新后的列表为准，可在 Magpie 里选择，也可从 Magpie 的 `/v1/models` 查询。`magpie provider test gggateway` 会实际发送测试请求，可能消耗模型额度。
 
-### 浏览器与网络
+## 选择运行模式
 
-- Linux 优先查找 `chromium-headless-shell`，Windows 默认查找 Chrome 和 Edge，macOS 支持 Chrome、Edge、Chromium。使用非标准安装目录时，可在 Magpie 的插件选项中设置 `{"browserPath":"D:\\Apps\\Chrome\\chrome.exe"}`，只填可信浏览器可执行文件的绝对路径。
-- `browserPath` 优先于环境变量 `GGGATEWAY_BROWSER_PATH`，两者都未指定时自动查找。插件选项 `{"browserIdleSeconds":120}` 设置 JSON 账号的进程空闲超时，可填 0～3600 的整数秒，0 表示请求结束且无其他任务时立即关闭进程。
-- 浏览器使用本机网络配置。若 Magpie 在另一台机器上运行，后台浏览器和会话目录也在那台机器上。网页登录需要那台机器的桌面。只在自己信任的 Magpie 实例中粘贴会话。
-- 登录过期时插件会提示重新登录或粘贴最新 JSON。若未完成首次设置，请先在桌面浏览器打开 AI Studio 并完成操作，然后重新导入。看不到某个模型时请检查这个账号在网页里能否选用它，然后刷新。收到 429 时请稍后重试。
+| 插件选项 | 适用环境 |
+| --- | --- |
+| `{"engine":"auto"}` | 默认值。Linux Docker 或没有桌面显示的 Linux 使用托管模式。其他桌面环境使用浏览器模式。 |
+| `{"engine":"managed"}` | Linux amd64 / arm64。插件校验固定版本的后端，使用回环接口完成登录、模型发现和对话。服务器需要能访问 Google AI Studio。 |
+| `{"engine":"browser"}` | 使用本机的 Chrome、Edge 或 Chromium。桌面网页登录需要完整浏览器和可用桌面。 |
+
+`engine` 优先于环境变量 `GGGATEWAY_ENGINE`。浏览器模式可用 `browserPath` 指定可信的浏览器可执行文件绝对路径，或设置 `GGGATEWAY_BROWSER_PATH`。`browserIdleSeconds` 控制 JSON 会话共用的后台浏览器空闲时间，默认 120 秒，范围为 0 到 3600。托管模式忽略浏览器路径。
 
 ## 数据与限制
 
-- **会话 JSON 等同于登录凭据**。请勿提交到 Git、粘贴到聊天或发送给他人。插件只导入限定 Google 域的 Cookie，忽略导出文件里的本地存储和跳转地址。它不会主动读取日常浏览器的用户目录。
-- 每个账号在 Magpie 数据目录的 `gggateway/profiles/<UUID>/` 下保存目录信息 `catalog.json`。0.3.0 新导入的 JSON 会话以加密形式保存于 `session.bin`。本地密钥为 `gggateway/session.key`，与会话在同一数据卷，能读取整个目录的人仍可访问会话。请保护数据卷及备份。桌面网页登录和旧版账号保留独立 `browser/` 资料目录。旧版账号可重新粘贴 JSON 启用进程复用。无到期日 Cookie 按 7 天本地存储期限处理，Google 可随时使会话失效。
-- 重新导入或在 Magpie 中移除账号后，旧浏览器资料可能保留。需要彻底清理时，先在 Magpie 中移除相应账号并退出 Magpie，核对 `catalog.json` 的邮箱与 `plugin-auth.json` 仍在使用的 UUID，只清理确认不用的资料目录。也可以在 Google 账号安全设置中退出对应会话。
-- 每个账号同时处理一条请求。每次对话使用新的 AI Studio 临时页面，多轮历史、系统指令及工具结果会作为文字发送给 Google。目前支持文本、流式回答，以及由提示词约定的函数调用。插件不执行工具。暂不支持附件、原生函数调用、精确的采样参数控制及长回答自动续写。
-- 这是基于 AI Studio 网页的非官方集成。界面、响应结构、账号权限或地区变化可能导致读取失败。已在 Windows Chrome 和 Linux Docker 的 Chromium Headless Shell 上用真实 Magpie、Bun 对接本机模拟站点，验证界面、账号导入、模型发现和生成。真实 Google 测试覆盖了未登录时的拒绝流程。尚未用有效的 Google 会话验证线上模型和回答。
-
-详见 [GGGateway 原理与插件实现](docs/architecture.md)，其中列有源码依据和复现测试的步骤。
+- **Cookie JSON 等同于登录凭据。** 只在自己信任的 Magpie 中使用。不要放进命令、聊天、工单或代码仓库。插件只导入限定 Google 域的 Cookie，忽略导出文件中的脚本、跳转地址和本地存储。不会主动读取日常浏览器资料。
+- Magpie 保存本机账号引用。`gggateway/profiles/<UUID>/catalog.json` 包含邮箱和模型。托管模式由 AIStudio2API 保存会话，同一邮箱重新导入会更新对应的登录状态。请保护 `gggateway/native/` 和整个数据卷，见[数据说明](docs/docker.md#运行和数据)。
+- 浏览器模式的 JSON 账号以 `session.bin` 保存会话，本地密钥 `gggateway/session.key` 与会话在同一个数据卷。网页登录有独立的 `browser/` 目录。删除 Magpie 账号后，后端或浏览器资料可能保留。如需撤销访问，可在 Google 安全设置中退出对应会话。
+- 每个账号同时处理一条请求。支持文字、流式回答和函数调用。托管模式转发 OpenAI 格式的工具声明和结果，浏览器模式通过文字约定工具调用。工具由客户端决定是否执行。
+- 本插件是非官方集成。Google 的账号权限、验证要求、设备绑定、地区和会话有效期均可能影响使用。请先在个人电脑上确认账号可使用 AI Studio。会话过期后重新导出并粘贴。

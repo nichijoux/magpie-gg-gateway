@@ -11,8 +11,11 @@ import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { browserBinary } from "../src/browser.mjs"
 import { COOKIE, makeSite, MODEL } from "./site.mjs"
+import { FULL, managedSite } from "./managed-site.mjs"
 import { checkUI } from "./ui.mjs"
 
+const managed = process.argv.includes("--managed")
+const sessionJSON = managed ? FULL : COOKIE
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const suffix = process.platform === "win32" ? ".exe" : ""
 const model = "gggateway/pg-" + MODEL
@@ -33,6 +36,16 @@ async function fixturePlugin(home, site) {
     name: "magpie-gg-test", type: "module", main: "./index.mjs",
   }))
   const source = file => JSON.stringify(pathToFileURL(join(root, "src", file + ".mjs")).href)
+  if (managed) {
+    await writeFile(join(folder, "index.mjs"), `
+      import { createProvider } from ${source("provider")}
+      import { createBackend } from ${source("backend")}
+      import { localClient } from ${source("local")}
+      const client = localClient(${JSON.stringify(site.params)})
+      export const TestPlugin = async input => createProvider(input, {}, createBackend(null, async () => client))
+    `)
+    return folder
+  }
   // Only this isolated test entry point selects a local site. An attempted
   // interactive login records a marker instead of opening a window.
   await writeFile(join(folder, "index.mjs"), `
@@ -99,34 +112,36 @@ async function run(home, site) {
   await cli(["plugin", "add", "."], "", root)
   const production = await cli(["plugin", "list", "--json"])
   assert.match(production, /gggateway/)
-  await checkUI({ home, bin, options, url: await freeAddress(), validateOnly: true })
+  if (!managed) await checkUI({ home, bin, options, url: await freeAddress(), validateOnly: true })
   await cli(["plugin", "rm", root])
   console.log("OK  production plugin installation and discovery")
 
   await cli(["plugin", "add", await fixturePlugin(home, site)])
-  await checkUI({ home, bin, options, url: await freeAddress() })
+  if (!managed) await checkUI({ home, bin, options, url: await freeAddress() })
   await assert.rejects(access(join(home, "login-marker")))
-  await cli(["plugin", "login", "gggateway", "1"], COOKIE + "\n")
+  await cli(["plugin", "login", "gggateway", "1"], sessionJSON + "\n")
   await assert.rejects(access(join(home, "login-marker")))
   const accounts = await cli(["accounts", "gggateway", "--json"])
   assert.match(accounts, /fixture@example.invalid/)
   assert.match(await cli(["provider", "refresh", "gggateway"]), new RegExp(model))
   console.log("OK  one masked JSON prompt, no interactive login, account-specific models")
   const file = join(home, "session.json")
-  await writeFile(file, COOKIE)
+  await writeFile(file, sessionJSON)
   await cli(["accounts", "import", "gggateway", file, "--yes"])
   await assert.rejects(access(join(home, "login-marker")))
   const saved = await readFile(join(home, "data", "plugin-auth.json"), "utf8")
   assert.doesNotMatch(saved, /SAPISID|fixture-only|sessionJSON/)
-  assert.equal(Object.values(JSON.parse(saved)).filter(account => account.studioVersion === 1).length, 1)
+  assert.equal(Object.values(JSON.parse(saved)).filter(account => account.studioVersion === (managed ? 2 : 1)).length, 1)
   console.log("OK  native file import, no interactive login")
 
-  await cli(["plugin", "login", "gggateway", "2"])
-  assert.equal(await readFile(join(home, "login-marker"), "utf8"), "opened")
+  if (!managed) {
+    await cli(["plugin", "login", "gggateway", "2"])
+    assert.equal(await readFile(join(home, "login-marker"), "utf8"), "opened")
+  }
   assert.ok((await cli(["provider", "refresh", "gggateway"])).includes(model))
   const checks = await cli(["provider", "test", "gggateway"])
   assert.match(checks, /✓\s+chat/)
-  console.log("OK  separate login callback (simulated) and Magpie chat probe")
+  console.log("OK  Magpie chat probe")
 
   const proc = spawn(bin, ["serve"], { ...options, stdio: ["ignore", "pipe", "pipe"] })
   const closed = once(proc, "close")
@@ -195,7 +210,7 @@ async function checkToolTurns(base, site) {
 }
 
 const home = await mkdtemp(join(tmpdir(), "gggateway-test-"))
-const site = await makeSite()
+const site = managed ? await managedSite() : await makeSite()
 try {
   await run(home, site)
 } finally {
